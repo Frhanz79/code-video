@@ -1,4 +1,4 @@
-// Fitur tambahan: Setelan (API key), volume, 500+ efek suara sintetis, config render dari kode,
+// Fitur tambahan: Setelan (API key, penyimpanan), volume, 500+ efek suara sintetis, config render dari kode,
 // timeline dari kode editor, katalog efek, transkripsi, dan dokumentasi Markdown. Dimuat setelah app.js.
 (function () {
   const KEY_STORE = 'codevideo.groqKey';
@@ -14,8 +14,11 @@
   ];
   const $ = id => document.getElementById(id);
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fmtB = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB'
+    : b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB'
+    : b >= 1024 ? Math.round(b / 1024) + ' KB' : b + ' B';
 
-  //  VOLUME 
+  // VOLUME
   const vols = { main: 1, sfx: 1 };
   try { Object.assign(vols, JSON.parse(localStorage.getItem(VOL_STORE) || '{}')); } catch {}
   const saveVols = () => localStorage.setItem(VOL_STORE, JSON.stringify(vols));
@@ -26,7 +29,7 @@
   window.getMainVolume = () => vols.main;
   window.getSfxPayload = () => (sfxAudio ? { id: sfxAudio.id, volume: vols.sfx } : null);
 
-  //  SETELAN 
+  // SETELAN
   const getKey = () => localStorage.getItem(KEY_STORE) || '';
   const maskKey = k => (k.length > 8 ? k.slice(0, 4) + '••••' + k.slice(-4) : '••••');
 
@@ -47,6 +50,24 @@
       <div class="settings-state" id="gState"></div>
       <p class="note">Key disimpan di localStorage browser ini. Key hanya dikirim ke server Termux saat transkripsi, dan tidak disimpan di server. Buat key di console.groq.com.</p>
     </div>
+
+    <div class="card" id="storCard">
+      <div class="card-head">
+        <div class="card-title"><i class="fa-solid fa-database"></i> Penyimpanan</div>
+        <button class="btn text" id="stRefresh"><i class="fa-solid fa-arrows-rotate"></i> Muat ulang</button>
+      </div>
+      <div class="sys-grid" id="stGrid" style="margin-top:12px"></div>
+      <p class="note">Video hasil render, file audio sementara, dan thumbnail memakai ruang di Termux. Komposisi tersimpan, draf kode, dan API key tidak ikut terhapus. Penghapusan ditolak saat render berjalan.</p>
+      <div class="stor-actions">
+        <button class="btn outlined" id="stTmp"><i class="fa-solid fa-broom"></i> Bersihkan file sementara</button>
+        <button class="btn outlined" id="stOld"><i class="fa-solid fa-calendar-xmark"></i> Hapus video lebih dari 7 hari</button>
+        <button class="btn outlined" id="stJobs"><i class="fa-solid fa-clock-rotate-left"></i> Hapus riwayat render</button>
+        <button class="btn outlined" id="stCache"><i class="fa-solid fa-rotate"></i> Bersihkan cache aplikasi</button>
+        <button class="btn danger" id="stVideos"><i class="fa-solid fa-film"></i> Hapus semua video</button>
+        <button class="btn danger" id="stAll"><i class="fa-solid fa-trash"></i> Hapus semua data</button>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-title"><i class="fa-solid fa-circle-info"></i> Model transkripsi</div>
       <p class="note">Model: <b>${MODEL_LABEL}</b> lewat Groq. Batas file untuk paket gratis adalah 25 MB.</p>
@@ -91,7 +112,84 @@
     toast('API key dihapus', 'warn', 'trash');
   };
 
-  //  PUSTAKA EFEK SUARA (532 efek sintetis) 
+  // PENYIMPANAN
+  function statItem(label, value, wide = false) {
+    return `<div class="sys-item${wide ? ' wide' : ''}"><div class="k">${label}</div><div class="v">${value}</div></div>`;
+  }
+
+  async function loadStorage() {
+    try {
+      const s = await (await fetch('/api/storage', { cache: 'no-store' })).json();
+      const items = [
+        statItem('Video', `${s.videos.count} file<br><small>${fmtB(s.videos.bytes)}</small>`),
+        statItem('Thumbnail', `${s.thumbs.count} file<br><small>${fmtB(s.thumbs.bytes)}</small>`),
+        statItem('File sementara', `${s.tmp.count} file<br><small>${fmtB(s.tmp.bytes)}</small>`),
+        statItem('Riwayat render', `${s.jobs} item`),
+      ];
+      if (s.disk) items.push(statItem('Disk bebas', `${fmtB(s.disk.free)} <small>dari ${fmtB(s.disk.total)}</small>`, true));
+      $('stGrid').innerHTML = items.join('');
+    } catch {
+      $('stGrid').innerHTML = statItem('Penyimpanan', 'Gagal memuat info', true);
+    }
+  }
+
+  // Setelah file sementara dihapus, id audio di browser tidak berlaku lagi
+  function resetTempState() {
+    audio = null;
+    renderAudio();
+    sfxAudio = null;
+    sfxSig = '';
+    txFile = null;
+    lastTx = null;
+    $('txFileRow').hidden = true;
+    $('txOut').hidden = true;
+    updateTxInfo();
+    $('tlStatus').textContent = '';
+  }
+
+  async function cleanup(target, extra, title, text, okText) {
+    const ok = await confirmBox(title, text, { icon: 'trash', kind: 'danger', okText, okClass: 'danger' });
+    if (!ok) return;
+    try {
+      const r = await fetch('/api/cleanup', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, ...extra }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'gagal');
+      if (target === 'tmp' || target === 'all') resetTempState();
+      if (target === 'jobs' || target === 'all') refreshJobs();
+      toast(d.files ? `${d.files} file dihapus, ${fmtB(d.bytes)} dibebaskan` : 'Selesai. Tidak ada file yang perlu dihapus.', 'success', 'trash');
+      loadStorage();
+    } catch (e) {
+      toast('Gagal: ' + e.message, 'error');
+    }
+  }
+
+  $('stRefresh').onclick = loadStorage;
+  $('stTmp').onclick = () => cleanup('tmp', {}, 'Bersihkan file sementara?',
+    'Audio yang sudah diunggah, audio timeline, dan file transkripsi akan dihapus. Audio timeline dibuat ulang otomatis saat Render, tetapi audio utama perlu diunggah lagi.', 'Bersihkan');
+  $('stOld').onclick = () => cleanup('videos', { olderThanDays: 7 }, 'Hapus video lama?',
+    'Semua video yang berumur lebih dari 7 hari akan dihapus permanen.', 'Hapus');
+  $('stJobs').onclick = () => cleanup('jobs', {}, 'Hapus riwayat render?',
+    'Daftar riwayat render dikosongkan. Video di Galeri tidak ikut terhapus.', 'Hapus');
+  $('stVideos').onclick = () => cleanup('videos', {}, 'Hapus semua video?',
+    'Semua video di Galeri akan dihapus permanen. Pindahkan dulu ke penyimpanan HP jika masih dibutuhkan.', 'Hapus semua');
+  $('stAll').onclick = () => cleanup('all', {}, 'Hapus semua data?',
+    'Semua video, thumbnail, file sementara, dan riwayat render akan dihapus permanen. Komposisi tersimpan, draf kode, dan API key tetap aman.', 'Hapus semua');
+  $('stCache').onclick = async () => {
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map(k => caches.delete(k)));
+      }
+      toast('Cache aplikasi dibersihkan. Muat ulang halaman untuk mengambil file terbaru.', 'success', 'rotate');
+    } catch (e) {
+      toast('Gagal membersihkan cache: ' + e.message, 'error');
+    }
+  };
+
+  // PUSTAKA EFEK SUARA (532 efek sintetis)
   function noise(c, d, t0) {
     const n = Math.ceil(c.sampleRate * d);
     const b = c.createBuffer(1, n, c.sampleRate);
@@ -339,8 +437,10 @@
     return new Blob([ab], { type: 'audio/wav' });
   }
 
+  // Durasi panjang memakai 22 kHz agar memori tetap kecil (efek sintetis tetap jernih)
   async function buildTimelineBlob(events, len) {
-    const c = new OfflineAudioContext(1, Math.ceil(len * SR), SR);
+    const sr = len > 240 ? 22050 : SR;
+    const c = new OfflineAudioContext(1, Math.ceil(len * sr), sr);
     events.forEach(ev => {
       const sp = SFX[ev.n];
       if (sp && ev.t >= 0 && ev.t < len) sp.build(withGain(c, ev.v), sp.dur, ev.t);
@@ -377,7 +477,7 @@
     return `${p(h)}:${p(m)}:${p(sec)},${p(ms, 3)}`;
   };
 
-  //  VOLUME AUDIO UTAMA 
+  // VOLUME AUDIO UTAMA
   const audioCard = $('audioEmpty').closest('.card');
   const mainVolBlock = document.createElement('div');
   mainVolBlock.className = 'vol-block';
@@ -393,7 +493,7 @@
   $('mainVol').addEventListener('input', () => { vols.main = +$('mainVol').value / 100; saveVols(); showMainVol(); });
   showMainVol();
 
-  //  KARTU EFEK SUARA + KATALOG 
+  // KARTU EFEK SUARA + KATALOG
   const catOptions = ['<option value="">Semua kategori</option>']
     .concat(Object.keys(CAT_LABEL).map(k => `<option value="${k}">${CAT_LABEL[k]}</option>`)).join('');
 
@@ -485,7 +585,7 @@
   });
   renderCatalog();
 
-  //  CONFIG RENDER DARI KODE EDITOR 
+  // CONFIG RENDER DARI KODE EDITOR
   let follow = localStorage.getItem(CFG_STORE) !== '0';
 
   const cfgCard = document.createElement('div');
@@ -578,7 +678,6 @@
     return r;
   }
 
-  // Panjang audio efek mengikuti durasi video saat config diikuti
   function syncTlLen() {
     const el = $('tlLen');
     if (!el) return;
@@ -587,7 +686,6 @@
     $('tlLenNote').textContent = follow ? 'Mengikuti durasi video dari config (tidak bisa diubah manual).' : 'Atur manual. Samakan dengan durasi video.';
   }
 
-  // refreshInfo dipanggil app.js setiap pengaturan berubah: sinkronkan panjang audio
   const _refreshInfo = window.refreshInfo;
   window.refreshInfo = function () {
     const r = _refreshInfo.apply(this, arguments);
@@ -595,11 +693,11 @@
     return r;
   };
 
-  // Pindah ke tab Render: terapkan config dari kode terbaru
   const _showTab = window.showTab;
   window.showTab = function (name) {
     const r = _showTab.apply(this, arguments);
     if (name === 'render') { applyConfig(); updateTimelineInfo(); }
+    if (name === 'settings') loadStorage();
     return r;
   };
 
@@ -611,7 +709,7 @@
     updateTimelineInfo();
   };
 
-  //  EKSTRAK TIMELINE DARI KODE EDITOR 
+  // EKSTRAK TIMELINE DARI KODE EDITOR
   function extractTimeline(src) {
     const m = src.match(/\/\*\s*timeline\s*([\s\S]*?)\*\//);
     if (!m) return { events: [], error: null, found: false };
@@ -717,7 +815,7 @@
     toast('Audio timeline dihapus', 'warn', 'trash');
   };
 
-  //  RENDER: terapkan config dan siapkan audio otomatis 
+  // RENDER: terapkan config dan siapkan audio otomatis
   const renderBtn = $('render');
   const origRender = renderBtn.onclick;
   let preparing = false;
@@ -740,7 +838,7 @@
     return origRender.call(renderBtn, e);
   };
 
-  //  TRANSKRIPSI 
+  // TRANSKRIPSI
   const LANG_OPTS = LANGS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
   const txCard = document.createElement('div');
   txCard.className = 'card';
@@ -879,7 +977,7 @@
     toast('Isi SRT disalin', 'success', 'copy');
   };
 
-  //  DOKUMENTASI: Markdown ala GitHub 
+  // DOKUMENTASI: Markdown ala GitHub
   const CSS_MD = 'https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.5.1/github-markdown-dark.min.css';
   const JS_MARKED = 'https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js';
   function loadOnce(tag, attrs) {
@@ -912,7 +1010,7 @@
   });
   obs.observe(pre, { childList: true, characterData: true, subtree: true });
 
-  //  INIT 
+  // INIT
   $('txLang').value = localStorage.getItem(LANG_STORE) || '';
   $('txLang').addEventListener('change', () => localStorage.setItem(LANG_STORE, $('txLang').value));
   refreshKeyState();
