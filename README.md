@@ -85,7 +85,6 @@ termux-setup-storage   # required only if you want to move videos to shared stor
 ```bash
 git clone https://github.com/Frhanz79/code-video.git
 cd code-video
-node gen-icons.js      # creates the PWA icons (run once)
 node server.js
 ```
 
