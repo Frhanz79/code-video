@@ -2,6 +2,29 @@
 
 Code → Video is a lightweight, self-hosted web application that generates MP4 videos from JavaScript canvas code. Write a composition once, preview it in the browser, and render it on the server with FFmpeg. The application is designed to run on Android through Termux, but it works on any system with Node.js and FFmpeg installed.
 
+> **Latest update: 15 December 2026.** See [What's New](#whats-new-15-december-2026) below.
+
+---
+
+## What's New (15 December 2026)
+
+### New
+- **Keep screen awake while rendering.** The app now requests a Wake Lock during render and re-acquires it when you come back to the tab. It only works on `localhost` or HTTPS; otherwise you get a one-time notice.
+- **Code check.** New "Cek kode" card in the Editor tab, and the same check runs automatically before every render. It flags rule violations (`Math.random`, `Date`, `fetch`, `import`, DOM access, timers, ...), broken `props` / `config` / `timeline` JSON (with the line number), unknown sound effect names, duplicate prop keys, unbalanced `save()` / `restore()`, and runs a few test frames to catch runtime errors and frames that depend on previous frames. Errors ask for confirmation before rendering; warnings are shown as a toast.
+- **Captions.** Transcribe audio (Groq Whisper, now with word-level timestamps) and press "Pakai sebagai kapsyen", or import an `.srt` file. Compositions get `C` (active caption, with per-word timing and fade) and `captions` (all segments). New **Kapsyen** template with karaoke-style word highlighting.
+- **Built-in helpers** available in every composition: `rnd`, `clamp`, `lerp`, `prog`, `easeIn`, `easeOut`, `easeInOut`, `TAU`, `fitImage`, `wrapText`. Defining your own function or const with the same name still works.
+
+### Fixed
+- `docs.md`: the full example had invalid props JSON (missing comma), a duplicate `warna` key, and a background fill that erased the logo. Rewritten and verified with the new code check.
+- `docs.md`: the numbered effects row said 314; the correct count is 286 (total of 532 effects is unchanged).
+- `docs.md`: effect audio length is described consistently (follows the video duration unless "Config dari kode" is off). Table of contents now lists every section.
+- Server now listens on `127.0.0.1` by default. To open it from another device on the same network: `HOST=0.0.0.0 node server.js` (there is no login, so avoid public networks). `PORT` can also be set.
+- Service worker pre-caches `extra.js`, `media.js`, and `plus.js` (cache version bumped to `v2`).
+- Missing FFmpeg now fails immediately with "run: pkg install ffmpeg" instead of timing out.
+- A stalled browser is detected after 45 seconds instead of 20, so very heavy compositions are not cancelled by mistake.
+
+---
+
 > **Latest update: 2 December 2026.** See [What's New](#whats-new-2-december-2026) below.
 
 ---
